@@ -5,53 +5,51 @@ import ru.edu.campus.model.Booking;
 import ru.edu.campus.model.BookingRequest;
 import ru.edu.campus.model.EventType;
 import ru.edu.campus.model.Room;
-import ru.edu.campus.model.RoomType;
+import ru.edu.campus.policy.RoomPolicies;
+import ru.edu.campus.policy.RoomSelectionPolicy;
+import ru.edu.campus.schedule.BusyInterval;
+import ru.edu.campus.schedule.LegacyTimetableAdapter;
+import ru.edu.campus.schedule.Timetable;
 
 import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
-/**
- * Deliberately monolithic starter implementation.
- * It behaves correctly for the existing scenarios, but changing requirements is painful.
- * Students should diagnose the responsibilities themselves.
- */
 public final class BookingService {
     private final List<Room> rooms;
-    private final LegacyTimetableApi legacyApi;
+    private final Timetable timetable;
+    private final Map<EventType, RoomSelectionPolicy> roomPolicies;
     private final List<Booking> bookings = new ArrayList<>();
     private long nextId = 1;
 
+    /** Compatibility constructor for callers of the starter project. */
     public BookingService(List<Room> rooms, LegacyTimetableApi legacyApi) {
+        this(rooms, new LegacyTimetableAdapter(legacyApi), RoomPolicies.standard());
+    }
+
+    public BookingService(List<Room> rooms, Timetable timetable,
+                          Map<EventType, RoomSelectionPolicy> roomPolicies) {
         this.rooms = List.copyOf(rooms);
-        this.legacyApi = legacyApi;
+        this.timetable = Objects.requireNonNull(timetable, "timetable");
+        this.roomPolicies = Map.copyOf(roomPolicies);
     }
 
     public Booking book(BookingRequest request) {
-        List<Room> candidates = new ArrayList<>();
-        for (Room room : rooms) {
-            boolean suitable;
-            if (request.type() == EventType.LECTURE) {
-                suitable = room.type() == RoomType.LECTURE_HALL
-                    && room.projector() && room.capacity() >= request.attendees();
-            } else if (request.type() == EventType.EXAM) {
-                suitable = room.type() == RoomType.LECTURE_HALL
-                    && room.capacity() >= request.attendees() * 2L;
-            } else if (request.type() == EventType.LAB) {
-                suitable = room.type() == RoomType.COMPUTER_LAB
-                    && room.capacity() >= request.attendees();
-            } else {
-                throw new UnsupportedOperationException("Event type not supported: " + request.type());
-            }
-
-            if (suitable && isFree(room, request)) candidates.add(room);
+        RoomSelectionPolicy policy = roomPolicies.get(request.type());
+        if (policy == null) {
+            throw new UnsupportedOperationException("Event type not supported: " + request.type());
         }
-        candidates.sort(Comparator.comparingInt(Room::capacity));
-        if (candidates.isEmpty()) throw new IllegalStateException("No suitable room available");
 
-        Booking booking = new Booking(nextId++, candidates.get(0), request);
+        Room room = rooms.stream()
+            .filter(candidate -> policy.isSuitable(candidate, request.attendees()))
+            .filter(candidate -> isFree(candidate, request))
+            .min(Comparator.comparingInt(Room::capacity))
+            .orElseThrow(() -> new IllegalStateException("No suitable room available"));
+
+        Booking booking = new Booking(nextId++, room, request);
         bookings.add(booking);
         System.out.println("[notification] Confirmed " + booking.id()
             + " for " + request.organizer());
@@ -74,15 +72,9 @@ public final class BookingService {
     }
 
     private boolean isFree(Room room, BookingRequest request) {
-        // Legacy vendor returns text, but the service knows its format and parses it here.
-        Map<String, String> occupied = legacyApi.loadBusyHours(request.date().toString());
-        String text = occupied.getOrDefault(room.id(), "");
-        if (!text.isBlank()) {
-            for (String interval : text.split(";")) {
-                String[] parts = interval.trim().split("-");
-                LocalTime start = LocalTime.parse(parts[0]);
-                LocalTime end = LocalTime.parse(parts[1]);
-                if (overlap(request.start(), request.end(), start, end)) return false;
+        for (BusyInterval interval : timetable.busyIntervals(room.id(), request.date())) {
+            if (overlap(request.start(), request.end(), interval.start(), interval.end())) {
+                return false;
             }
         }
         for (Booking current : bookings) {
