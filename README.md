@@ -24,4 +24,3 @@ java -cp target/classes ru.edu.campus.App modern hybrid
 - **Adapter.** `LegacyTimetableAdapter` и `ModernTimetableAdapter` приводят данные двух API к контракту `Timetable`. Источник выбирается в `App`, а пересечения проверяются в одном месте.
 - `ReceiptFormatter` формирует квитанцию одной операцией. Текущий формат стабилен и дополнительного паттерна не требует.
 
-[Отчёт для Obsidian](docs/Отчёт.md) · [Отчёт в PDF](docs/Отчёт.pdf)
